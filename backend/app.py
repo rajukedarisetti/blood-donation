@@ -35,7 +35,32 @@ app = Flask(
     static_url_path=''
 )
 app.config['SECRET_KEY'] = 'lifelink_ultra_secure_ai_blood_secret_key_2026'
-CORS(app)  # Enable CORS for all routes to support seamless frontend integrations
+ALLOWED_ORIGINS = [
+    'https://blood-lac.vercel.app',
+    'https://blood-donation-kjq5.onrender.com',
+    'http://localhost:5000',
+    'http://127.0.0.1:5000',
+    'http://localhost:5500',
+    'http://127.0.0.1:5500',
+]
+CORS(
+    app,
+    resources={r"/api/*": {"origins": "*"}},
+    allow_headers=["Content-Type", "Authorization"],
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+)
+
+@app.after_request
+def add_cors_headers(response):
+    origin = request.headers.get('Origin')
+    if origin in ALLOWED_ORIGINS:
+        response.headers['Access-Control-Allow-Origin'] = origin
+        response.headers['Vary'] = 'Origin'
+    elif 'Access-Control-Allow-Origin' not in response.headers:
+        response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers.setdefault('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+    response.headers.setdefault('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
+    return response
 
 
 
@@ -200,9 +225,10 @@ def get_public_stats():
     total_requests = 0
     patients_count = 0
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = None
     try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
         # Donors count
         cursor.execute("SELECT COUNT(*) FROM donors")
         donors_count = cursor.fetchone()[0] or 0
@@ -229,7 +255,8 @@ def get_public_stats():
         total_requests = 0
         patients_count = 0
     finally:
-        conn.close()
+        if conn:
+            conn.close()
         
     return jsonify({
         'status': 'success',
