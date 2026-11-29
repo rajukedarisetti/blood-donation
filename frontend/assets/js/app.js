@@ -20,7 +20,7 @@ const isLocal = () => {
 
 const API_BASE = isLocal()
     ? (window.location.port === '5000' ? '/api' : `http://${window.location.hostname}:5000/api`)
-    : (window.location.protocol === 'file:' ? 'http://127.0.0.1:5000/api' : '/api');
+    : (window.location.protocol === 'file:' ? 'http://127.0.0.1:5000/api' : 'https://blood-donation-kjq5.onrender.com/api');
 
 // --- SESSION & STATE STATE HELPERS ---
 function getAuthToken() {
