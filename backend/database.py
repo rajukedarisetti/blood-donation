@@ -147,17 +147,40 @@ class PgConnection:
 # PUBLIC API
 # ============================================================
 
+_SCHEMA_VERIFIED = False
+
+def _ensure_sqlite_migrations(conn):
+    cursor = conn.cursor()
+    cursor.execute("PRAGMA table_info(donation_history)")
+    dh_cols = {row[1] for row in cursor.fetchall()}
+    if 'hospital_name' not in dh_cols:
+        cursor.execute("ALTER TABLE donation_history ADD COLUMN hospital_name VARCHAR(255)")
+        conn.commit()
+
 def get_db_connection():
     """Return a unified DB connection (PostgreSQL or SQLite)."""
+    global _SCHEMA_VERIFIED
     if IS_POSTGRES:
         import psycopg2
         conn = psycopg2.connect(DATABASE_URL)
+        if not _SCHEMA_VERIFIED:
+            try:
+                cur = conn.cursor()
+                cur.execute("ALTER TABLE donation_history ADD COLUMN IF NOT EXISTS hospital_name VARCHAR(255)")
+                conn.commit()
+                cur.close()
+                _SCHEMA_VERIFIED = True
+            except Exception:
+                conn.rollback()
         return PgConnection(conn)
     else:
         if not os.path.exists(DB_PATH):
             init_db()
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
+        if not _SCHEMA_VERIFIED:
+            _ensure_sqlite_migrations(conn)
+            _SCHEMA_VERIFIED = True
         return conn
 
 
@@ -181,6 +204,10 @@ def _init_sqlite():
     cursor = conn.cursor()
     with open(SCHEMA_PATH, 'r') as f:
         cursor.executescript(f.read())
+    cursor.execute("PRAGMA table_info(donation_history)")
+    dh_cols = {row[1] for row in cursor.fetchall()}
+    if 'hospital_name' not in dh_cols:
+        cursor.execute("ALTER TABLE donation_history ADD COLUMN hospital_name VARCHAR(255)")
     conn.commit()
     cursor.execute("SELECT COUNT(*) FROM users")
     if cursor.fetchone()[0] == 0:
@@ -252,7 +279,8 @@ CREATE TABLE IF NOT EXISTS donation_history (
     units INTEGER DEFAULT 1,
     donation_date DATE DEFAULT CURRENT_DATE,
     status VARCHAR(50) DEFAULT 'Completed',
-    certificate_code VARCHAR(100) UNIQUE
+    certificate_code VARCHAR(100) UNIQUE,
+    hospital_name VARCHAR(255)
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
@@ -297,14 +325,17 @@ def _init_postgres():
     conn = psycopg2.connect(DATABASE_URL)
     cursor = conn.cursor()
     cursor.execute(PG_SCHEMA)
+    cursor.execute("ALTER TABLE donation_history ADD COLUMN IF NOT EXISTS hospital_name VARCHAR(255)")
     conn.commit()
 
-    # Check if already seeded
+    # Check if already seeded (also recover if an earlier seed failed mid-way leaving users > 0 but donors == 0)
     cursor.execute("SELECT COUNT(*) FROM users")
-    count = cursor.fetchone()[0]
+    users_count = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM donors")
+    donors_count = cursor.fetchone()[0]
     conn.close()
 
-    if count == 0:
+    if users_count == 0 or donors_count == 0:
         print("Seeding PostgreSQL...")
         pg_conn = PgConnection(psycopg2.connect(DATABASE_URL))
         seed_data(pg_conn)
@@ -338,33 +369,38 @@ def seed_data(conn):
         ('clark.kent@dailyplanet.com',     hashed_pwd,  'patient'),
     ]
 
+    cursor.execute("SELECT id, email FROM users")
+    existing_users = {r['email']: r['id'] for r in cursor.fetchall()}
+
     for u in users_data:
-        cursor.execute(
-            "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
-            u
-        )
-    conn.commit()
+        if u[0] not in existing_users:
+            cursor.execute(
+                "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
+                u
+            )
 
     cursor.execute("SELECT id, email FROM users")
     user_map = {r['email']: r['id'] for r in cursor.fetchall()}
 
-    # 2. Donors
+    # 2. Donors (use Python bool for SQLite + PostgreSQL BOOLEAN compatibility)
     donors_data = [
-        (user_map['john.doe@gmail.com'],        'John Doe',      '+91-9948712312', 'A+',  12.9785, 77.5902, '2026-02-15', 5,  120, 1, 92.5, json.dumps(["lifesaver","fastresponder"])),
-        (user_map['jane.smith@yahoo.com'],       'Jane Smith',    '+91-9948712313', 'O-',  12.9692, 77.6015, '2026-04-10', 8,  240, 1, 95.8, json.dumps(["lifesaver","veterandonor","rareblood"])),
-        (user_map['alice.johnson@outlook.com'],  'Alice Johnson', '+91-9948712314', 'B+',  12.9810, 77.6120, '2025-11-20', 2,  600, 1, 78.4, json.dumps(["newbie"])),
-        (user_map['bob.brown@gmail.com'],        'Bob Brown',     '+91-9948712315', 'AB+', 12.9615, 77.5850, '2026-01-05', 12, 180, 0, 88.0, json.dumps(["veterandonor"])),
-        (user_map['charlie.green@gmail.com'],    'Charlie Green', '+91-9948712316', 'O+',  12.9550, 77.5990, None,         0,  300, 1, 70.0, json.dumps([])),
-        (user_map['david.miller@gmail.com'],     'David Miller',  '+91-9948712317', 'A-',  12.9902, 77.5780, '2026-03-01', 3,  150, 1, 84.2, json.dumps(["fastresponder"])),
-        (user_map['emily.davis@gmail.com'],      'Emily Davis',   '+91-9948712318', 'B-',  12.9620, 77.6250, '2026-05-18', 4,  210, 1, 89.1, json.dumps(["lifesaver"])),
+        (user_map['john.doe@gmail.com'],        'John Doe',      '+91-9948712312', 'A+',  12.9785, 77.5902, '2026-02-15', 5,  120, True,  92.5, json.dumps(["lifesaver","fastresponder"])),
+        (user_map['jane.smith@yahoo.com'],       'Jane Smith',    '+91-9948712313', 'O-',  12.9692, 77.6015, '2026-04-10', 8,  240, True,  95.8, json.dumps(["lifesaver","veterandonor","rareblood"])),
+        (user_map['alice.johnson@outlook.com'],  'Alice Johnson', '+91-9948712314', 'B+',  12.9810, 77.6120, '2025-11-20', 2,  600, True,  78.4, json.dumps(["newbie"])),
+        (user_map['bob.brown@gmail.com'],        'Bob Brown',     '+91-9948712315', 'AB+', 12.9615, 77.5850, '2026-01-05', 12, 180, False, 88.0, json.dumps(["veterandonor"])),
+        (user_map['charlie.green@gmail.com'],    'Charlie Green', '+91-9948712316', 'O+',  12.9550, 77.5990, None,         0,  300, True,  70.0, json.dumps([])),
+        (user_map['david.miller@gmail.com'],     'David Miller',  '+91-9948712317', 'A-',  12.9902, 77.5780, '2026-03-01', 3,  150, True,  84.2, json.dumps(["fastresponder"])),
+        (user_map['emily.davis@gmail.com'],      'Emily Davis',   '+91-9948712318', 'B-',  12.9620, 77.6250, '2026-05-18', 4,  210, True,  89.1, json.dumps(["lifesaver"])),
     ]
 
-    cursor.executemany(
-        """INSERT INTO donors (user_id, name, phone, blood_group, latitude, longitude,
-           last_donation_date, total_donations, response_speed_history, is_available,
-           ai_donor_score, badges) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        donors_data
-    )
+    cursor.execute("SELECT COUNT(*) FROM donors")
+    if cursor.fetchone()[0] == 0:
+        cursor.executemany(
+            """INSERT INTO donors (user_id, name, phone, blood_group, latitude, longitude,
+               last_donation_date, total_donations, response_speed_history, is_available,
+               ai_donor_score, badges) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            donors_data
+        )
 
     # 3. Patients
     patients_data = [
@@ -373,11 +409,13 @@ def seed_data(conn):
         (user_map['clark.kent@dailyplanet.com'],'Clark Kent',   '+91-9948712322', 'Leukemia Treatment',       'Metro Health Center',   12.9850, 77.5990),
     ]
 
-    cursor.executemany(
-        """INSERT INTO patients (user_id, name, phone, medical_condition, hospital_name, latitude, longitude)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        patients_data
-    )
+    cursor.execute("SELECT COUNT(*) FROM patients")
+    if cursor.fetchone()[0] == 0:
+        cursor.executemany(
+            """INSERT INTO patients (user_id, name, phone, medical_condition, hospital_name, latitude, longitude)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            patients_data
+        )
 
     # 4. Blood Requests
     requests_data = [
@@ -386,45 +424,50 @@ def seed_data(conn):
         (user_map['clark.kent@dailyplanet.com'],'B-', 1, 'Metro Health Center',   12.9850, 77.5990, 'Medium',   'Fulfilled','Routine chemotherapy blood support.'),
     ]
 
-    cursor.executemany(
-        """INSERT INTO blood_requests (patient_id, blood_group, units_needed, hospital_name,
-           latitude, longitude, priority, status, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        requests_data
-    )
-    conn.commit()
+    cursor.execute("SELECT COUNT(*) FROM blood_requests")
+    if cursor.fetchone()[0] == 0:
+        cursor.executemany(
+            """INSERT INTO blood_requests (patient_id, blood_group, units_needed, hospital_name,
+               latitude, longitude, priority, status, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            requests_data
+        )
 
     # 5. Donation History
-    cursor.execute("SELECT id FROM donors WHERE name = 'John Doe'")
-    john_id = cursor.fetchone()[0]
-    cursor.execute("SELECT id FROM donors WHERE name = 'Jane Smith'")
-    jane_id = cursor.fetchone()[0]
-    cursor.execute("SELECT id FROM blood_requests WHERE status = 'Fulfilled'")
-    req_id  = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM donation_history")
+    if cursor.fetchone()[0] == 0:
+        cursor.execute("SELECT id FROM donors WHERE name = 'John Doe'")
+        john_id = cursor.fetchone()[0]
+        cursor.execute("SELECT id FROM donors WHERE name = 'Jane Smith'")
+        jane_id = cursor.fetchone()[0]
+        cursor.execute("SELECT id FROM blood_requests WHERE status = 'Fulfilled'")
+        req_id  = cursor.fetchone()[0]
 
-    history_data = [
-        (john_id, None,   1, '2026-02-15', 'Completed', 'CERT-JD-98273'),
-        (jane_id, req_id, 1, '2026-04-10', 'Completed', 'CERT-JS-43890'),
-        (john_id, None,   1, '2025-10-12', 'Completed', 'CERT-JD-12948'),
-    ]
+        history_data = [
+            (john_id, None,   1, '2026-02-15', 'Completed', 'CERT-JD-98273'),
+            (jane_id, req_id, 1, '2026-04-10', 'Completed', 'CERT-JS-43890'),
+            (john_id, None,   1, '2025-10-12', 'Completed', 'CERT-JD-12948'),
+        ]
 
-    cursor.executemany(
-        """INSERT INTO donation_history (donor_id, request_id, units, donation_date, status, certificate_code)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        history_data
-    )
+        cursor.executemany(
+            """INSERT INTO donation_history (donor_id, request_id, units, donation_date, status, certificate_code)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            history_data
+        )
 
     # 6. Notifications
     notifications_data = [
-        (user_map['john.doe@gmail.com'],    'Critical Request Nearby!', 'An emergency O- request was raised near your location.', 0, 'emergency'),
-        (user_map['john.doe@gmail.com'],    'Badge Unlocked!',          'You unlocked the Life Saver badge for 5 donations.',       0, 'badge'),
-        (user_map['sarah.connor@gmail.com'],'Matching Donors Found',    'AI found 2 nearby compatible donors. Notifications sent.', 0, 'success'),
-        (user_map['admin@lifelink.com'],    'Critical Alert Broadcast', 'Urgent O- emergency broadcast to all O- donors in 10km.',  0, 'info'),
+        (user_map['john.doe@gmail.com'],    'Critical Request Nearby!', 'An emergency O- request was raised near your location.', False, 'emergency'),
+        (user_map['john.doe@gmail.com'],    'Badge Unlocked!',          'You unlocked the Life Saver badge for 5 donations.',       False, 'badge'),
+        (user_map['sarah.connor@gmail.com'],'Matching Donors Found',    'AI found 2 nearby compatible donors. Notifications sent.', False, 'success'),
+        (user_map['admin@lifelink.com'],    'Critical Alert Broadcast', 'Urgent O- emergency broadcast to all O- donors in 10km.',  False, 'info'),
     ]
 
-    cursor.executemany(
-        "INSERT INTO notifications (user_id, title, message, is_read, type) VALUES (?, ?, ?, ?, ?)",
-        notifications_data
-    )
+    cursor.execute("SELECT COUNT(*) FROM notifications")
+    if cursor.fetchone()[0] == 0:
+        cursor.executemany(
+            "INSERT INTO notifications (user_id, title, message, is_read, type) VALUES (?, ?, ?, ?, ?)",
+            notifications_data
+        )
 
     # 7. Hospitals and Blood Banks
     hospitals_data = [
@@ -437,10 +480,12 @@ def seed_data(conn):
         ('Columbia Asia Blood Bank',              'Blood Bank', '+91-80-555-3333', 'Hebbal, Outer Ring Rd, Bengaluru',     12.9890, 77.6080),
     ]
 
-    cursor.executemany(
-        "INSERT INTO hospitals_and_banks (name, type, phone, address, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)",
-        hospitals_data
-    )
+    cursor.execute("SELECT COUNT(*) FROM hospitals_and_banks")
+    if cursor.fetchone()[0] == 0:
+        cursor.executemany(
+            "INSERT INTO hospitals_and_banks (name, type, phone, address, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)",
+            hospitals_data
+        )
 
     conn.commit()
     print("Database seeding completed successfully!")

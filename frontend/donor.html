@@ -60,7 +60,7 @@
                 <i class="fa-solid fa-chart-pie"></i>Overview & Profile
             </a>
             <a href="#active-alerts" class="sidebar-nav-link" id="link-alerts">
-                <i class="fa-solid fa-bell-slash"></i>Emergency Alerts
+                <i class="fa-solid fa-bell"></i>Emergency Alerts
                 <span class="badge bg-danger text-white rounded-full fs-9 ms-auto d-none" id="sidebar-alerts-badge">0</span>
             </a>
             <a href="#history-section" class="sidebar-nav-link" id="link-history">
@@ -386,6 +386,9 @@
             protectRoute('donor');
             loadDonorAlerts();
             loadDonorHistory();
+            setInterval(() => {
+                loadDonorAlerts();
+            }, 20000);
         });
         
         function printCertificateContent() {

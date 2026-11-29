@@ -967,6 +967,16 @@ input:checked + .slider:before {
     background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23f8fafc' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e") !important;
 }
 
+[data-theme="dark"] .glass-card .text-dark,
+[data-theme="dark"] #patient-notifications-list .text-dark {
+    color: var(--text-primary) !important;
+}
+
+[data-theme="dark"] .glass-card .bg-light {
+    background-color: var(--bg-tertiary) !important;
+    color: var(--text-primary) !important;
+}
+
 /* Border Radius Utilities */
 .rounded-sm { border-radius: var(--radius-sm) !important; }
 .rounded-md { border-radius: var(--radius-md) !important; }

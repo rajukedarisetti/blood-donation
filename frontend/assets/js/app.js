@@ -225,15 +225,10 @@ async function loadPublicStats() {
         const result = await response.json();
         if (result.status === 'success') {
             const data = result.data;
-            if (donorsEl) donorsEl.textContent = `${data.donors.toLocaleString()}+`;
-            if (completedEl) completedEl.textContent = `${data.completed.toLocaleString()}+`;
-            if (hospitalsEl) hospitalsEl.textContent = data.hospitals.toLocaleString();
-            
-            // Show registered patients count (starts at 0, increments)
-            if (patientsEl) {
-                const patientCount = data.patients || 0;
-                patientsEl.textContent = patientCount > 0 ? `${patientCount.toLocaleString()}+` : '0';
-            }
+            if (donorsEl) donorsEl.textContent = (data.donors || 0).toLocaleString();
+            if (completedEl) completedEl.textContent = (data.completed || 0).toLocaleString();
+            if (hospitalsEl) hospitalsEl.textContent = (data.hospitals || 0).toLocaleString();
+            if (patientsEl) patientsEl.textContent = (data.patients || 0).toLocaleString();
         }
     } catch (error) {
         console.error("Failed to load public stats:", error);
@@ -641,11 +636,16 @@ async function loadPatientRequests() {
 async function loadAvailableVolunteerDonors() {
     const token = getAuthToken();
     if (!token) return;
+    const user = getLoggedUser();
+    const patientProfile = user ? (user.profile || user) : null;
     
     try {
         const response = await fetch(`${API_BASE}/donors/available`, {
             headers: { 'Authorization': `Bearer ${token}` }
         });
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
         const result = await response.json();
         
         const container = document.getElementById('volunteer-donors-container');
@@ -657,7 +657,7 @@ async function loadAvailableVolunteerDonors() {
             container.innerHTML = `
                 <div class="text-center py-4 text-secondary fs-8">
                     <i class="fa-solid fa-bed fs-4 text-secondary mb-2"></i>
-                    <br>No recent voluntary donors online right now.
+                    <br>No recent voluntary donors recorded right now.
                 </div>
             `;
             return;
@@ -665,23 +665,34 @@ async function loadAvailableVolunteerDonors() {
         
         result.data.forEach(donor => {
             const dateStr = donor.donation_date ? new Date(donor.donation_date).toLocaleDateString() : 'Recently';
+            const centerName = donor.hospital_name || 'Voluntary Donation Center';
+            const isAvail = donor.is_available === true || donor.is_available === 1;
+            const statusBadge = isAvail
+                ? `<span class="badge bg-success text-white fs-9 p-1 px-2"><i class="fa-solid fa-check-circle me-1"></i>Available</span>`
+                : `<span class="badge bg-secondary text-white fs-9 p-1 px-2"><i class="fa-solid fa-clock me-1"></i>Cooldown / Busy</span>`;
+            let distLine = '';
+            if (patientProfile && patientProfile.latitude != null && patientProfile.longitude != null && donor.latitude != null && donor.longitude != null) {
+                const dist = haversine(parseFloat(patientProfile.latitude), parseFloat(patientProfile.longitude), parseFloat(donor.latitude), parseFloat(donor.longitude));
+                distLine = `<span class="fs-9 text-muted d-block"><i class="fa-solid fa-location-dot text-danger me-1"></i>${dist.toFixed(1)} km away</span>`;
+            }
             container.innerHTML += `
                 <div class="glass-card p-3 border border-success-light shadow-sm">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
                             <h6 class="fw-bold mb-0 text-dark">${donor.name}</h6>
                             <span class="badge bg-danger mt-1">${donor.blood_group}</span>
+                            ${distLine}
                         </div>
                         <div class="text-end">
-                            <span class="badge bg-success text-white fs-9 p-1 px-2"><i class="fa-solid fa-check-circle me-1"></i>Available</span>
+                            ${statusBadge}
                         </div>
                     </div>
                     <p class="fs-8 text-secondary mb-2">
                         <i class="fa-solid fa-hand-holding-heart text-danger me-1"></i>
-                        Donated ${donor.units || 1} unit(s) voluntarily on <strong>${dateStr}</strong>
+                        Donated ${donor.units || 1} unit(s) voluntarily at <strong>${centerName}</strong> on <strong>${dateStr}</strong>
                     </p>
                     <a href="tel:${donor.phone}" class="btn btn-sm btn-outline-success w-100 fs-8 fw-bold">
-                        <i class="fa-solid fa-phone me-1"></i>Contact Donor
+                        <i class="fa-solid fa-phone me-1"></i>Contact Donor (${donor.phone})
                     </a>
                 </div>
             `;
@@ -716,10 +727,13 @@ if (emergencyRequestForm) {
         const surgery_scheduled = document.getElementById('req-surgery').checked ? 1 : 0;
         
         const details = document.getElementById('req-details').value;
+        const patientProfile = user ? (user.profile || user) : {};
         
         const payload = {
             blood_group, units_needed, hospital_name, details,
-            hemoglobin_level, patient_age, active_bleeding, trauma_or_accident, surgery_scheduled
+            hemoglobin_level, patient_age, active_bleeding, trauma_or_accident, surgery_scheduled,
+            latitude: patientProfile.latitude,
+            longitude: patientProfile.longitude
         };
         
         try {
@@ -736,6 +750,10 @@ if (emergencyRequestForm) {
             if (result.status === 'success') {
                 showToast("Request Broadcasted!", result.message, "success");
                 emergencyRequestForm.reset();
+                const hospitalRestoreInput = document.getElementById('req-hospital');
+                if (hospitalRestoreInput && patientProfile.hospital_name) {
+                    hospitalRestoreInput.value = patientProfile.hospital_name;
+                }
                 loadPatientRequests();
                 
                 // Highlight the matching and leaflet section
@@ -744,7 +762,7 @@ if (emergencyRequestForm) {
                 
                 // Select newly created request
                 setTimeout(() => {
-                    selectPatientRequestForMatching(result.data.id, blood_group, user.profile.latitude, user.profile.longitude);
+                    selectPatientRequestForMatching(result.data.id, blood_group, patientProfile.latitude, patientProfile.longitude);
                 }, 1000);
             } else {
                 showToast("Alert Failed", result.message, "warning");
@@ -1101,18 +1119,31 @@ function filterMapMarkersByRadius(radiusLimit) {
 
 async function loadDonorAlerts() {
     const user = getLoggedUser();
-    const token = getAuthToken();
     if (!user) return;
+    const profile = user.profile || user;
     
     // Set health metrics values
     const scoreVal = document.getElementById('donor-ai-score-value');
-    if (scoreVal && user.profile) scoreVal.textContent = user.profile.ai_donor_score;
+    if (scoreVal && profile.ai_donor_score != null) scoreVal.textContent = profile.ai_donor_score;
     
     const speedVal = document.getElementById('donor-response-speed');
-    if (speedVal && user.profile) speedVal.textContent = user.profile.response_speed_history;
+    if (speedVal && profile.response_speed_history != null) speedVal.textContent = `${profile.response_speed_history} s`;
+    
+    // Sync availability toggle from profile
+    const availToggle = document.getElementById('donor-availability-toggle');
+    const pulseDot = document.getElementById('availability-pulse-dot');
+    const availLabel = document.getElementById('availability-label-text');
+    if (availToggle && profile.is_available !== undefined) {
+        const isAvail = Boolean(profile.is_available);
+        availToggle.checked = isAvail;
+        if (pulseDot && availLabel) {
+            pulseDot.className = isAvail ? "pulse-indicator-green" : "pulse-indicator-red";
+            availLabel.textContent = isAvail ? "ONLINE & AVAILABLE" : "OFFLINE (COOLDOWN)";
+        }
+    }
     
     // Compute cooldown eligibility display
-    computeDonorCooldownDisplay(user.profile.last_donation_date);
+    computeDonorCooldownDisplay(profile.last_donation_date);
     
     try {
         const response = await fetch(`${API_BASE}/requests`);
@@ -1128,50 +1159,62 @@ async function loadDonorAlerts() {
             return;
         }
         
-        // Filter requests matching compatible groups and location radius (within 20km simulated)
-        let alertCount = 0;
+        const donorBg = profile.blood_group || user.blood_group;
+        const donorLat = profile.latitude != null ? parseFloat(profile.latitude) : null;
+        const donorLon = profile.longitude != null ? parseFloat(profile.longitude) : null;
         
+        // Collect all active emergency requests compatible with this donor's blood group, sorted by distance
+        const compatibleAlerts = [];
         result.data.forEach(req => {
-            // Blood group compatibility check
-            const compScore = ai_models.is_blood_compatible(user.profile.blood_group, req.blood_group);
-            if (compScore > 0 && req.status !== 'Fulfilled') {
-                // Proximity check (simulate geodetic check)
-                const dist = haversine(user.profile.latitude, user.profile.longitude, req.latitude, req.longitude);
-                if (dist <= 25.0) {
-                    alertCount++;
-                    
-                    let priorityBadgeClass = 'priority-badge priority-medium';
-                    if (req.priority === 'Critical') priorityBadgeClass = 'priority-badge priority-critical animate-pulse-indicator';
-                    else if (req.priority === 'High') priorityBadgeClass = 'priority-badge priority-high';
-                    
-                    container.innerHTML += `
-                        <div class="glass-card p-4 border border-light shadow-sm" style="transition: none; transform: none;">
-                            <div class="d-flex justify-content-between align-items-start mb-2">
-                                <div>
-                                    <span class="${priorityBadgeClass} mb-2">${req.priority} Emergency</span>
-                                    <h5 class="fw-bold mb-1 text-dark">${req.hospital_name}</h5>
-                                    <span class="fs-8 text-secondary"><i class="fa-solid fa-map-marker-alt text-danger me-1"></i>Geodetic Proximity: ${dist.toFixed(1)} km</span>
-                                </div>
-                                <div class="text-end">
-                                    <span class="fs-9 text-secondary d-block fw-bold mb-1">RECIPIENT GROUP</span>
-                                    <span class="badge bg-danger fs-5 px-3 py-2 shadow-sm">${req.blood_group}</span>
-                                </div>
-                            </div>
-                            
-                            <p class="text-secondary fs-7 bg-light p-3 rounded-md mb-3 border">
-                                <strong>Request Details:</strong> ${req.details}
-                            </p>
-                            
-                            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-                                <span class="fs-8 text-muted">Requested Units: <strong>${req.units_needed}</strong></span>
-                                <button class="btn btn-premium" onclick="acceptAndDonateBlood(${req.id})">
-                                    <i class="fa-solid fa-square-check me-1"></i>Accept & Donate
-                                </button>
-                            </div>
-                        </div>
-                    `;
-                }
+            const compScore = donorBg ? ai_models.is_blood_compatible(donorBg, req.blood_group) : 100;
+            if (compScore > 0 && req.status !== 'Fulfilled' && req.status !== 'Cancelled') {
+                const reqLat = req.latitude != null ? parseFloat(req.latitude) : null;
+                const reqLon = req.longitude != null ? parseFloat(req.longitude) : null;
+                const dist = (donorLat != null && donorLon != null && reqLat != null && reqLon != null)
+                    ? haversine(donorLat, donorLon, reqLat, reqLon)
+                    : 0;
+                compatibleAlerts.push({ req, dist });
             }
+        });
+        
+        compatibleAlerts.sort((a, b) => a.dist - b.dist);
+        const alertCount = compatibleAlerts.length;
+        
+        compatibleAlerts.forEach(({ req, dist }) => {
+            let priorityBadgeClass = 'priority-badge priority-medium';
+            if (req.priority === 'Critical') priorityBadgeClass = 'priority-badge priority-critical animate-pulse-indicator';
+            else if (req.priority === 'High' || req.priority === 'Urgent') priorityBadgeClass = 'priority-badge priority-high';
+            
+            const proximityLabel = dist <= 25.0
+                ? `<span class="badge bg-danger-light text-danger ms-2">Nearby (${dist.toFixed(1)} km)</span>`
+                : `<span class="badge bg-secondary text-white ms-2">${dist.toFixed(1)} km away</span>`;
+            
+            container.innerHTML += `
+                <div class="glass-card p-4 border border-light shadow-sm" style="transition: none; transform: none;">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <div>
+                            <span class="${priorityBadgeClass} mb-2">${req.priority} Emergency</span>${proximityLabel}
+                            <h5 class="fw-bold mb-1 text-dark">${req.hospital_name}</h5>
+                            <span class="fs-8 text-secondary"><i class="fa-solid fa-map-marker-alt text-danger me-1"></i>Geodetic Proximity: ${dist.toFixed(1)} km${req.patient_name ? ` • Patient: ${req.patient_name}` : ''}</span>
+                        </div>
+                        <div class="text-end">
+                            <span class="fs-9 text-secondary d-block fw-bold mb-1">RECIPIENT GROUP</span>
+                            <span class="badge bg-danger fs-5 px-3 py-2 shadow-sm">${req.blood_group}</span>
+                        </div>
+                    </div>
+                    
+                    <p class="text-secondary fs-7 bg-light p-3 rounded-md mb-3 border">
+                        <strong>Request Details:</strong> ${req.details || 'Urgent blood requirement.'}
+                    </p>
+                    
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <span class="fs-8 text-muted">Requested Units: <strong>${req.units_needed}</strong></span>
+                        <button class="btn btn-premium" onclick="acceptAndDonateBlood(${req.id})">
+                            <i class="fa-solid fa-square-check me-1"></i>Accept & Donate
+                        </button>
+                    </div>
+                </div>
+            `;
         });
         
         // Show badges counts
@@ -1189,7 +1232,7 @@ async function loadDonorAlerts() {
             container.innerHTML = `
                 <div class="text-center py-5 text-secondary fs-7">
                     <i class="fa-solid fa-circle-check fs-3 text-success mb-2"></i>
-                    <br>All quiet! No active emergency matching demands raised nearby.
+                    <br>All quiet! No active emergency matching demands raised right now.
                 </div>
             `;
         }
@@ -1276,13 +1319,21 @@ async function fetchDonorUpdatedProfile(token) {
         });
         const result = await response.json();
         if (result.status === 'success') {
-            localStorage.setItem('lifelink_user', JSON.stringify(result.data));
+            const existingUser = getLoggedUser() || {};
+            const updatedUser = {
+                ...existingUser,
+                name: result.data.name || existingUser.name,
+                phone: result.data.phone || existingUser.phone,
+                blood_group: result.data.blood_group || existingUser.blood_group,
+                profile: result.data
+            };
+            localStorage.setItem('lifelink_user', JSON.stringify(updatedUser));
             // Recalculate score and labels
             const scoreVal = document.getElementById('donor-ai-score-value');
             if (scoreVal) scoreVal.textContent = result.data.ai_donor_score;
             
             const speedVal = document.getElementById('donor-response-speed');
-            if (speedVal) speedVal.textContent = result.data.response_speed_history;
+            if (speedVal) speedVal.textContent = `${result.data.response_speed_history} s`;
             
             computeDonorCooldownDisplay(result.data.last_donation_date);
             loadAchievementsBadges(result.data.badges);
@@ -1331,13 +1382,14 @@ async function loadDonorHistory() {
             return;
         }
         
+        const profile = user.profile || user;
         result.data.forEach(dh => {
             tbody.innerHTML += `
                 <tr>
                     <td class="fw-bold">TX-${dh.id}</td>
                     <td>${dh.hospital_name || 'Direct Bank Drive'}</td>
                     <td>${dh.patient_name || 'Emergency Reserve'}</td>
-                    <td><span class="badge bg-danger">${dh.blood_group || user.profile.blood_group}</span></td>
+                    <td><span class="badge bg-danger">${dh.blood_group || profile.blood_group || ''}</span></td>
                     <td>${dh.units} Unit(s)</td>
                     <td>${dh.donation_date}</td>
                     <td class="text-end">
@@ -1350,7 +1402,7 @@ async function loadDonorHistory() {
         });
         
         // Trigger achievements badges
-        loadAchievementsBadges(user.profile.badges);
+        loadAchievementsBadges(profile.badges);
     } catch (error) {
         console.error("Load donor history error:", error);
     }
@@ -1490,6 +1542,12 @@ async function toggleDonorAvailabilityState(checked) {
             body: JSON.stringify({ is_available: status })
         });
         const result = await response.json();
+        const existingUser = getLoggedUser();
+        if (existingUser) {
+            if (existingUser.profile) existingUser.profile.is_available = checked;
+            else existingUser.is_available = checked;
+            localStorage.setItem('lifelink_user', JSON.stringify(existingUser));
+        }
         showToast("Status Synchronized", result.message, checked ? "success" : "warning");
     } catch (error) {
         console.error("Toggle availability error:", error);
@@ -1931,10 +1989,11 @@ async function populateVoluntaryHospitals() {
     });
 
     const user = getLoggedUser();
+    const profile = user ? (user.profile || user) : null;
     let lat = null, lon = null;
-    if (user && user.profile) {
-        lat = user.profile.latitude;
-        lon = user.profile.longitude;
+    if (profile) {
+        lat = profile.latitude;
+        lon = profile.longitude;
     }
 
     try {

@@ -6,7 +6,7 @@ import random
 import sqlite3
 import urllib.request
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, date, timedelta, timezone
 from functools import wraps
 from flask import Flask, request, jsonify, render_template, send_from_directory
 from flask_cors import CORS
@@ -42,6 +42,38 @@ CORS(app)  # Enable CORS for all routes to support seamless frontend integration
 # ========================================================
 # GEODETIC & SECURITY HELPER FUNCTIONS
 # ========================================================
+
+def _to_date(val):
+    """Parse a DB date value (str, date, or datetime) into a datetime.date object."""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    return datetime.strptime(str(val)[:10], '%Y-%m-%d').date()
+
+def _date_to_str(val):
+    """Format a DB date/datetime value into YYYY-MM-DD string."""
+    if val is None:
+        return None
+    if isinstance(val, (datetime, date)):
+        return val.strftime('%Y-%m-%d')
+    return str(val)[:10]
+
+def _ensure_hospital_registered(cursor, hospital_name, latitude=12.9716, longitude=77.5946):
+    """Ensure a named hospital exists in hospitals_and_banks so Active Hospitals count stays accurate."""
+    if not hospital_name:
+        return
+    clean_name = hospital_name.strip()
+    if not clean_name or clean_name.lower() == 'voluntary donation center':
+        return
+    cursor.execute("SELECT id FROM hospitals_and_banks WHERE LOWER(name) = LOWER(?)", (clean_name,))
+    if not cursor.fetchone():
+        cursor.execute(
+            "INSERT INTO hospitals_and_banks (name, type, phone, address, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)",
+            (clean_name, 'Hospital', 'N/A', 'Registered via LifeLink', float(latitude or 12.9716), float(longitude or 77.5946))
+        )
 
 def haversine(lat1, lon1, lat2, lon2):
     """Calculates geodetic distance in kilometers between two lat/long points."""
@@ -162,6 +194,12 @@ def setup_db():
 
 @app.route('/api/public/stats', methods=['GET'])
 def get_public_stats():
+    donors_count = 0
+    completed_matches = 0
+    hospitals_count = 0
+    total_requests = 0
+    patients_count = 0
+
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
@@ -189,6 +227,7 @@ def get_public_stats():
         completed_matches = 0
         hospitals_count = 0
         total_requests = 0
+        patients_count = 0
     finally:
         conn.close()
         
@@ -262,6 +301,7 @@ def register():
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, name, phone, medical_condition, hospital_name, latitude, longitude)
             )
+            _ensure_hospital_registered(cursor, hospital_name, latitude, longitude)
         
         # Welcome notification
         cursor.execute(
@@ -422,7 +462,14 @@ def reset_password():
         return jsonify({'status': 'error', 'message': 'Invalid OTP or expired!'}), 400
         
     # Check expiration
-    expires_at = datetime.strptime(reset_record['expires_at'], "%Y-%m-%d %H:%M:%S.%f")
+    expires_raw = reset_record['expires_at']
+    if isinstance(expires_raw, datetime):
+        expires_at = expires_raw
+    else:
+        try:
+            expires_at = datetime.strptime(str(expires_raw), "%Y-%m-%d %H:%M:%S.%f")
+        except ValueError:
+            expires_at = datetime.strptime(str(expires_raw)[:19], "%Y-%m-%d %H:%M:%S")
     if datetime.now() > expires_at:
         conn.close()
         return jsonify({'status': 'error', 'message': 'OTP has expired! Please request a new one.'}), 400
@@ -622,9 +669,26 @@ def create_blood_request(current_user):
     trauma_or_accident = int(data.get('trauma_or_accident', 0))
     surgery_scheduled = int(data.get('surgery_scheduled', 0))
     patient_age = int(data.get('patient_age', 35))
-    
-    lat = float(data.get('latitude', 12.9716))
-    lon = float(data.get('longitude', 77.5946))
+
+    # Fall back to the patient's stored hospital & coordinates when omitted
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT hospital_name, latitude, longitude FROM patients WHERE user_id = ?", (current_user['id'],))
+    patient_row = cursor.fetchone()
+
+    if not hospital_name and patient_row and patient_row['hospital_name']:
+        hospital_name = patient_row['hospital_name']
+    hospital_name = hospital_name or 'Registered Hospital'
+
+    try:
+        lat = float(data['latitude']) if data.get('latitude') not in (None, '') else float(patient_row['latitude'])
+    except (TypeError, ValueError, KeyError):
+        lat = 12.9716
+
+    try:
+        lon = float(data['longitude']) if data.get('longitude') not in (None, '') else float(patient_row['longitude'])
+    except (TypeError, ValueError, KeyError):
+        lon = 77.5946
     
     # Run AI Classification Model for Priority
     priority = ai_models.predict_emergency_priority(
@@ -645,14 +709,13 @@ def create_blood_request(current_user):
     }
     pred_res = {'priority': priority}
     
-    conn = get_db_connection()
-    cursor = conn.cursor()
     cursor.execute(
         "INSERT INTO ai_predictions_log (model_type, input_parameters, prediction_result, confidence_score) VALUES (?, ?, ?, ?)",
         ('priority', json.dumps(input_params), json.dumps(pred_res), 0.92)
     )
     
-    # Insert request
+    # Insert request & ensure hospital exists in hospitals_and_banks
+    _ensure_hospital_registered(cursor, hospital_name, lat, lon)
     cursor.execute(
         """INSERT INTO blood_requests (patient_id, blood_group, units_needed, hospital_name, latitude, longitude, priority, status, details) 
            VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?)""",
@@ -660,7 +723,7 @@ def create_blood_request(current_user):
     )
     request_id = cursor.lastrowid
     
-    # Trigger notifications
+    # Trigger notifications to compatible available donors within 50 km
     cursor.execute("SELECT * FROM donors WHERE is_available = ?", (True,))
     donors = cursor.fetchall()
     count_alerted = 0
@@ -668,7 +731,7 @@ def create_blood_request(current_user):
         comp_score = ai_models.is_blood_compatible(donor['blood_group'], blood_group)
         if comp_score > 0:
             dist = haversine(lat, lon, donor['latitude'], donor['longitude'])
-            if dist <= 15.0:
+            if dist <= 50.0:
                 cursor.execute(
                     "INSERT INTO notifications (user_id, title, message, type) VALUES (?, ?, ?, ?)",
                     (donor['user_id'], f"EMERGENCY: {priority} Blood Request Nearby!",
@@ -840,7 +903,7 @@ def list_requests():
         cursor.execute("""
             SELECT br.*, p.name as patient_name, p.phone as patient_phone 
             FROM blood_requests br
-            JOIN patients p ON br.patient_id = p.user_id
+            LEFT JOIN patients p ON br.patient_id = p.user_id
             WHERE br.patient_id = ? 
             ORDER BY br.id DESC
         """, (patient_id,))
@@ -848,7 +911,7 @@ def list_requests():
         cursor.execute("""
             SELECT br.*, p.name as patient_name, p.phone as patient_phone 
             FROM blood_requests br
-            JOIN patients p ON br.patient_id = p.user_id
+            LEFT JOIN patients p ON br.patient_id = p.user_id
             ORDER BY 
                 CASE br.priority 
                     WHEN 'Critical' THEN 1
@@ -859,6 +922,9 @@ def list_requests():
         """)
         
     requests_list = [dict(row) for row in cursor.fetchall()]
+    for r in requests_list:
+        if r.get('created_at') is not None:
+            r['created_at'] = str(r['created_at']).split('.')[0]
     conn.close()
     return jsonify({'status': 'success', 'data': requests_list})
 
@@ -943,8 +1009,8 @@ def recommend_donors_for_request(current_user, req_id):
             
             cooldown_days_left = 0
             if d['last_donation_date']:
-                last_d = datetime.strptime(d['last_donation_date'], '%Y-%m-%d')
-                days_passed = (now - last_d).days
+                last_d = _to_date(d['last_donation_date'])
+                days_passed = (now.date() - last_d).days
                 if days_passed < 90:
                     cooldown_days_left = 90 - days_passed
                     
@@ -985,8 +1051,8 @@ def get_donor_dashboard(current_user):
     is_eligible = True
     days_left = 0
     if donor['last_donation_date']:
-        last_d = datetime.strptime(donor['last_donation_date'], '%Y-%m-%d')
-        days_passed = (datetime.now() - last_d).days
+        last_d = _to_date(donor['last_donation_date'])
+        days_passed = (datetime.now().date() - last_d).days
         if days_passed < 90:
             is_eligible = False
             days_left = 90 - days_passed
@@ -1071,7 +1137,7 @@ def accept_donation_request(current_user, req_id):
         (donor_id, req_id, req['units_needed'], today_str, cert_code)
     )
     
-    new_total = donor['total_donations'] + 1
+    new_total = (donor['total_donations'] or 0) + 1
     
     # Gamification badges mapping
     badges_list = json.loads(donor['badges']) if donor['badges'] else []
@@ -1082,7 +1148,7 @@ def accept_donation_request(current_user, req_id):
     if new_total >= 10 and "champion" not in badges_list:
         badges_list.append("champion")
         
-    new_speed = max(120, int(donor['response_speed_history'] * 0.9))
+    new_speed = max(120, int((donor['response_speed_history'] or 300) * 0.9))
     new_ai_score = min(99.0, float(70.0 + (new_total * 3.0)))
     
     cursor.execute(
@@ -1148,12 +1214,12 @@ def voluntary_donation(current_user):
     
     # Insert in donation history
     cursor.execute(
-        """INSERT INTO donation_history (donor_id, request_id, units, donation_date, status, certificate_code)
-           VALUES (?, NULL, ?, ?, 'Completed', ?)""",
-        (donor_id, units, donation_date, cert_code)
+        """INSERT INTO donation_history (donor_id, request_id, units, donation_date, status, certificate_code, hospital_name)
+           VALUES (?, NULL, ?, ?, 'Completed', ?, ?)""",
+        (donor_id, units, donation_date, cert_code, hospital_name)
     )
     
-    new_total = donor['total_donations'] + 1
+    new_total = (donor['total_donations'] or 0) + 1
     
     # Update gamification badges
     badges_list = json.loads(donor['badges']) if donor['badges'] else []
@@ -1164,7 +1230,7 @@ def voluntary_donation(current_user):
     if new_total >= 10 and "champion" not in badges_list:
         badges_list.append("champion")
         
-    new_speed = donor['response_speed_history']
+    new_speed = donor['response_speed_history'] or 300
     new_ai_score = min(99.0, float(70.0 + (new_total * 3.0)))
     
     cursor.execute(
@@ -1182,13 +1248,14 @@ def voluntary_donation(current_user):
          'success')
     )
 
-    # Fetch donor's blood group to notify matching patients
-    cursor.execute("SELECT blood_group FROM donors WHERE id = ?", (donor_id,))
+    # Fetch donor's coordinates & blood group to register center if new and notify matching patients
+    cursor.execute("SELECT blood_group, latitude, longitude FROM donors WHERE id = ?", (donor_id,))
     donor_bg_row = cursor.fetchone()
     if donor_bg_row:
+        _ensure_hospital_registered(cursor, hospital_name, donor_bg_row['latitude'], donor_bg_row['longitude'])
         donor_blood_group = donor_bg_row['blood_group']
-        # Find pending requests whose needed blood group is compatible with this donor
-        cursor.execute("SELECT DISTINCT patient_id, blood_group, hospital_name FROM blood_requests WHERE status = 'Pending'")
+        # Find pending/matching requests whose needed blood group is compatible with this donor
+        cursor.execute("SELECT DISTINCT patient_id, blood_group, hospital_name FROM blood_requests WHERE status IN ('Pending', 'Matching')")
         pending_requests = cursor.fetchall()
         for pr in pending_requests:
             compat_score = ai_models.is_blood_compatible(donor_blood_group, pr['blood_group'])
@@ -1240,9 +1307,10 @@ def get_donor_history(current_user):
     
     # Fix up presentation fields
     for h in history:
+        h['donation_date'] = _date_to_str(h.get('donation_date'))
         # If no request_hospital, it's a voluntary donation
         if not h['request_hospital'] and not h['request_id']:
-            h['hospital_name'] = 'Voluntary Donation Center'
+            h['hospital_name'] = h.get('hospital_name') or 'Voluntary Donation Center'
             h['patient_name'] = 'General Pool / Blood Bank'
             h['blood_group'] = ''
         else:
@@ -1257,20 +1325,26 @@ def get_donor_history(current_user):
 @app.route('/api/donors/available', methods=['GET'])
 @token_required
 def get_available_donors(current_user):
-    # Returns donors who have logged recent voluntary donations or are highly available
+    # Returns donors who have logged recent voluntary donations
     conn = get_db_connection()
     cursor = conn.cursor()
     
-    # Let's get donors who have recent voluntary donations (request_id IS NULL)
     cursor.execute("""
-        SELECT d.id, d.name, d.blood_group, d.latitude, d.longitude, d.phone, d.ai_donor_score, dh.donation_date, dh.units
+        SELECT d.id, d.name, d.blood_group, d.latitude, d.longitude, d.phone,
+               d.ai_donor_score, d.is_available, dh.donation_date, dh.units, dh.hospital_name
         FROM donors d
         JOIN donation_history dh ON d.id = dh.donor_id
-        WHERE dh.request_id IS NULL AND d.is_available = 1
-        ORDER BY dh.id DESC
+        WHERE dh.request_id IS NULL
+        ORDER BY d.is_available DESC, dh.id DESC
         LIMIT 20
     """)
-    recent_vols = [dict(row) for row in cursor.fetchall()]
+    recent_vols = []
+    for row in cursor.fetchall():
+        item = dict(row)
+        item['donation_date'] = _date_to_str(item.get('donation_date'))
+        item['hospital_name'] = item.get('hospital_name') or 'Voluntary Donation Center'
+        item['is_available'] = bool(item.get('is_available'))
+        recent_vols.append(item)
     
     conn.close()
     
@@ -1285,7 +1359,8 @@ def get_certificate_details(code):
     cursor = conn.cursor()
     
     cursor.execute("""
-        SELECT dh.*, d.name as donor_name, d.blood_group, br.hospital_name
+        SELECT dh.*, d.name as donor_name, d.blood_group,
+               COALESCE(br.hospital_name, dh.hospital_name, 'Emergency Blood Reserve') as hospital_name
         FROM donation_history dh
         JOIN donors d ON dh.donor_id = d.id
         LEFT JOIN blood_requests br ON dh.request_id = br.id
@@ -1298,7 +1373,9 @@ def get_certificate_details(code):
     if not cert:
         return jsonify({'status': 'error', 'message': 'Invalid certificate code!'}), 404
         
-    return jsonify({'status': 'success', 'data': dict(cert)})
+    cert_dict = dict(cert)
+    cert_dict['donation_date'] = _date_to_str(cert_dict.get('donation_date'))
+    return jsonify({'status': 'success', 'data': cert_dict})
 
 # ========================================================
 # REST API ENDPOINTS - NOTIFICATIONS
@@ -1322,7 +1399,7 @@ def get_notifications(current_user):
 def mark_notifications_read(current_user):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("UPDATE notifications SET is_read = 1 WHERE user_id = ?", (current_user['id'],))
+    cursor.execute("UPDATE notifications SET is_read = ? WHERE user_id = ?", (True, current_user['id']))
     conn.commit()
     conn.close()
     return jsonify({'status': 'success', 'message': 'Notifications marked as read!'})

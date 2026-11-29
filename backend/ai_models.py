@@ -2,7 +2,7 @@ import os
 import pickle
 import math
 import random
-from datetime import datetime
+from datetime import datetime, date
 
 # Optional imports for machine learning libraries
 try:
@@ -104,7 +104,12 @@ def calculate_donor_recommendation_score(donor_bg, patient_bg, distance_km, last
     cooldown_score = 100.0
     if last_donation_date_str:
         try:
-            last_date = datetime.strptime(last_donation_date_str, '%Y-%m-%d')
+            if isinstance(last_donation_date_str, datetime):
+                last_date = last_donation_date_str
+            elif isinstance(last_donation_date_str, date):
+                last_date = datetime(last_donation_date_str.year, last_donation_date_str.month, last_donation_date_str.day)
+            else:
+                last_date = datetime.strptime(str(last_donation_date_str)[:10], '%Y-%m-%d')
             days_since = (datetime.now() - last_date).days
             if days_since < 90:
                 cooldown_score = 0.0

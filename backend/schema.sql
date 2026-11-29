@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS donation_history (
     donation_date DATE DEFAULT CURRENT_TIMESTAMP,
     status VARCHAR(50) DEFAULT 'Completed', -- 'Completed', 'Scheduled'
     certificate_code VARCHAR(100) UNIQUE,
+    hospital_name VARCHAR(255),
     FOREIGN KEY (donor_id) REFERENCES donors(id) ON DELETE CASCADE,
     FOREIGN KEY (request_id) REFERENCES blood_requests(id) ON DELETE SET NULL
 );
