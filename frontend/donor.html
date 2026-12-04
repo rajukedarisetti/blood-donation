@@ -37,7 +37,7 @@
                 <div class="dropdown">
                     <button class="btn btn-sm btn-outline-secondary dropdown-toggle d-flex align-items-center gap-2 py-2 px-3 rounded-md" type="button" data-bs-toggle="dropdown">
                         <i class="fa-solid fa-user-circle text-danger fs-5"></i>
-                        <span id="user-display-name" class="fw-bold">John Doe</span>
+                        <span id="user-display-name" class="fw-bold">Donor</span>
                     </button>
                     <ul class="dropdown-menu dropdown-menu-end shadow border-0">
                         <li><a class="dropdown-item fw-semibold" href="#" onclick="logout()"><i class="fa-solid fa-right-from-bracket me-2 text-danger"></i>Sign Out</a></li>
@@ -80,10 +80,13 @@
         <!-- --- MAIN CONTENT --- -->
         <main class="dashboard-content">
             <!-- PAGE HEADERS -->
-            <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap g-3 animate-fade-in" id="overview">
+            <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap g-3 animate-fade-in" id="overview">
                 <div>
-                    <h2 class="fw-bold mb-1" id="welcome-title" style="font-family: var(--font-heading);">Welcome Back, John</h2>
-                    <p class="text-secondary fs-7 mb-0">Your donor score is in the top 10% this week. Thank you for making a difference!</p>
+                    <h2 class="fw-bold mb-1" id="welcome-title" style="font-family: var(--font-heading);">Welcome Back</h2>
+                    <div class="d-flex align-items-center flex-wrap gap-2 mt-1">
+                        <span class="badge bg-danger fs-8 px-2 py-1" id="donor-blood-group-badge">Blood Group: -</span>
+                        <span class="text-secondary fs-7">Track your eligibility, respond to emergency alerts, and view your donation history.</span>
+                    </div>
                 </div>
                 
                 <!-- Live availability toggle switch -->
@@ -97,6 +100,15 @@
                     </div>
                     <span id="availability-pulse-dot" class="pulse-indicator-green"></span>
                 </div>
+            </div>
+
+            <!-- UNIVERSAL DONOR BANNER -->
+            <div class="alert alert-info d-flex align-items-center justify-content-between flex-wrap gap-2 py-2 px-3 mb-4 border-0 rounded-md shadow-sm animate-fade-in" id="universal-donor-banner">
+                <div>
+                    <i class="fa-solid fa-droplet text-danger me-2"></i>
+                    <strong>Universal Donor (O-):</strong> O Negative donors can donate red blood cells to patients of <strong>any blood group</strong>.
+                </div>
+                <span class="badge bg-danger text-white rounded-full px-3 py-1" id="universal-donor-status-pill">Universal Donor: O-</span>
             </div>
 
             <!-- OVERVIEW PROFILE ROW -->
@@ -124,7 +136,7 @@
                         <h6 class="fw-bold text-secondary mb-1">AI Suitability Score</h6>
                         
                         <div class="eligibility-circle" style="border-color: var(--primary);">
-                            <div class="eligibility-value text-danger" id="donor-ai-score-value">92.5</div>
+                            <div class="eligibility-value text-danger" id="donor-ai-score-value">-</div>
                             <div class="eligibility-label">OUT OF 100</div>
                         </div>
                         
@@ -312,10 +324,10 @@
                         <h5 class="text-secondary fw-semibold tracking-wider mb-4">CERTIFICATE OF BLOOD DONATION</h5>
                         
                         <p class="mb-2 text-muted">This clinical certificate is proudly presented to</p>
-                        <h3 class="fw-bold mb-3 text-dark" id="cert-donor-name" style="font-family: var(--font-heading);">John Doe</h3>
+                        <h3 class="fw-bold mb-3 text-dark" id="cert-donor-name" style="font-family: var(--font-heading);">-</h3>
                         
                         <p class="px-5 text-secondary fs-7 mb-4">
-                            for their selfless contribution of donating <strong class="text-danger" id="cert-units">1 Unit</strong> of <strong class="text-danger" id="cert-bg">O Negative (O-)</strong> blood at <strong id="cert-hospital">City General Hospital</strong>. This vital contribution directly helped save an active patient's life in an emergency scenario.
+                            for their selfless contribution of donating <strong class="text-danger" id="cert-units">-</strong> of <strong class="text-danger" id="cert-bg">-</strong> blood at <strong id="cert-hospital">-</strong>. This vital contribution directly helped save an active patient's life in an emergency scenario.
                         </p>
                         
                         <div class="certificate-seal">

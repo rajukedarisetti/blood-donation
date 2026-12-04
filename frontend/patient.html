@@ -40,7 +40,7 @@
                 <div class="dropdown">
                     <button class="btn btn-sm btn-outline-secondary dropdown-toggle d-flex align-items-center gap-2 py-2 px-3 rounded-md" type="button" data-bs-toggle="dropdown">
                         <i class="fa-solid fa-user-circle text-danger fs-5"></i>
-                        <span id="user-display-name" class="fw-bold">Sarah Connor</span>
+                        <span id="user-display-name" class="fw-bold">Patient</span>
                     </button>
                     <ul class="dropdown-menu dropdown-menu-end shadow border-0">
                         <li><a class="dropdown-item fw-semibold" href="#" onclick="logout()"><i class="fa-solid fa-right-from-bracket me-2 text-danger"></i>Sign Out</a></li>
@@ -81,9 +81,9 @@
         <!-- --- MAIN CONTENT --- -->
         <main class="dashboard-content">
             <!-- PAGE HEADERS -->
-            <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap g-3 animate-fade-in" id="overview">
+            <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap g-3 animate-fade-in" id="overview">
                 <div>
-                    <h2 class="fw-bold mb-1" id="welcome-title" style="font-family: var(--font-heading);">Hello, Sarah</h2>
+                    <h2 class="fw-bold mb-1" id="welcome-title" style="font-family: var(--font-heading);">Hello</h2>
                     <p class="text-secondary fs-7 mb-0">Monitor active emergency match channels or request clinical donor assistance.</p>
                 </div>
                 <div class="d-flex gap-2">
@@ -92,6 +92,15 @@
                         Coordinates: <span id="patient-coords" class="fw-bold">-</span>
                     </span>
                 </div>
+            </div>
+
+            <!-- UNIVERSAL RECEIVER BANNER -->
+            <div class="alert alert-info d-flex align-items-center justify-content-between flex-wrap gap-2 py-2 px-3 mb-4 border-0 rounded-md shadow-sm animate-fade-in" id="universal-receiver-banner">
+                <div>
+                    <i class="fa-solid fa-heart-pulse text-danger me-2"></i>
+                    <strong>Universal Receiver (AB+):</strong> A patient with <strong>AB Positive (AB+)</strong> blood can safely accept blood from <strong>any blood group</strong> (A+, A-, B+, B-, AB+, AB-, O+, O-).
+                </div>
+                <span class="badge bg-primary text-white rounded-full px-3 py-1">Universal Receiver: AB+</span>
             </div>
 
             <!-- OVERVIEW GRID -->
@@ -113,7 +122,7 @@
                                         <option value="A-">A Negative (A-)</option>
                                         <option value="B+">B Positive (B+)</option>
                                         <option value="B-">B Negative (B-)</option>
-                                        <option value="AB+">AB Positive (AB+)</option>
+                                        <option value="AB+">AB Positive (AB+) — Universal Receiver (Accepts Any Blood)</option>
                                         <option value="AB-">AB Negative (AB-)</option>
                                     </select>
                                 </div>
@@ -121,6 +130,9 @@
                                     <label class="form-label fw-bold">Units Needed</label>
                                     <input type="number" min="1" class="form-control" id="req-units" value="1" required>
                                 </div>
+                            </div>
+                            <div class="alert alert-success py-2 px-3 fs-8 mb-3 border-0 rounded-md d-none" id="universal-receiver-active-alert">
+                                <i class="fa-solid fa-circle-check me-1"></i><strong>Universal Receiver Mode (AB+):</strong> This patient can accept blood from <strong>any blood group</strong>. All compatible nearby donors will be matched and notified!
                             </div>
 
                             <div class="mb-3">
@@ -221,7 +233,10 @@
                             <h4 class="fw-bold mb-0"><i class="fa-solid fa-brain text-danger me-2"></i>AI Match Recommendations</h4>
                             <span class="badge bg-danger-light text-danger fs-8" id="req-match-target-group">No Request Selected</span>
                         </div>
-                        <p class="text-secondary fs-7 mb-4">Powered by Scikit-Learn. Prioritizes matching blood types, historical response rates, proximity, and availability scores.</p>
+                        <p class="text-secondary fs-7 mb-3">Powered by Scikit-Learn. Prioritizes matching blood types, historical response rates, proximity, and availability scores.</p>
+                        <div class="alert alert-success py-2 px-3 fs-8 mb-3 border-0 rounded-md d-none" id="universal-receiver-match-note">
+                            <i class="fa-solid fa-universal-access me-1"></i><strong>Universal Receiver (AB+):</strong> Showing compatible donors across <strong>all blood groups</strong>!
+                        </div>
                         
                         <div class="d-flex flex-column gap-3" id="ai-matches-list-container">
                             <div class="text-center py-5 text-secondary fs-7">
@@ -305,6 +320,7 @@
         // Restrict patient portal access
         document.addEventListener('DOMContentLoaded', () => {
             protectRoute('patient');
+            initPatientUniversalReceiverUI();
             loadPatientRequests();
             loadAvailableVolunteerDonors();
             loadPatientNotifications();

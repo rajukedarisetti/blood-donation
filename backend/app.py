@@ -205,14 +205,28 @@ def system_status():
 
 @app.route('/api/setup-db', methods=['GET'])
 def setup_db():
-    """One-time endpoint to create tables and seed data in Supabase."""
+    """One-time endpoint to create tables and seed admin account."""
     try:
         from database import init_db, IS_POSTGRES
         init_db()
         return jsonify({
             'status': 'success',
-            'message': 'Database tables created and seeded successfully!',
+            'message': 'Database tables initialized successfully!',
             'database': 'PostgreSQL (Supabase)' if IS_POSTGRES else 'SQLite (local)'
+        })
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+@app.route('/api/cleanup-seeded-data', methods=['GET', 'POST'])
+def cleanup_seeded_data_endpoint():
+    """Remove legacy seeded demo donor/patient records while keeping real user accounts."""
+    try:
+        from database import cleanup_seeded_demo_data
+        removed = cleanup_seeded_demo_data()
+        return jsonify({
+            'status': 'success',
+            'message': f'Cleaned up {removed} legacy seeded demo accounts and their portal data.',
+            'removed_accounts': removed
         })
     except Exception as e:
         return jsonify({'status': 'error', 'message': str(e)}), 500
@@ -785,7 +799,8 @@ def create_blood_request(current_user):
         'data': {
             'id': request_id,
             'priority': priority,
-            'notified_donors_count': count_alerted
+            'notified_donors_count': count_alerted,
+            'is_universal_receiver': (blood_group == 'AB+')
         }
     }), 201
 
@@ -1043,6 +1058,8 @@ def recommend_donors_for_request(current_user, req_id):
                     
             donor_details['cooldown_days_left'] = cooldown_days_left
             donor_details['badges'] = json.loads(d['badges']) if d['badges'] else []
+            donor_details['is_universal_donor'] = (d['blood_group'] == 'O-')
+            donor_details['patient_is_universal_receiver'] = (req_bg == 'AB+')
             
             matches.append(donor_details)
             

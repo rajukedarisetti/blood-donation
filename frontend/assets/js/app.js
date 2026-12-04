@@ -568,6 +568,22 @@ async function fetchNearbyHospitalsForRegistration(lat, lon) {
     }
 }
 
+function initPatientUniversalReceiverUI() {
+    const bgSelect = document.getElementById('req-blood-group');
+    const activeAlert = document.getElementById('universal-receiver-active-alert');
+    if (!bgSelect || !activeAlert) return;
+
+    const toggleNote = () => {
+        if (bgSelect.value === 'AB+') {
+            activeAlert.classList.remove('d-none');
+        } else {
+            activeAlert.classList.add('d-none');
+        }
+    };
+    toggleNote();
+    bgSelect.addEventListener('change', toggleNote);
+}
+
 // --- PATIENT PORTAL INTERACTIVITIES ---
 let patientMap = null;
 let mapRadiusCircle = null;
@@ -675,12 +691,20 @@ async function loadAvailableVolunteerDonors() {
                 const dist = haversine(parseFloat(patientProfile.latitude), parseFloat(patientProfile.longitude), parseFloat(donor.latitude), parseFloat(donor.longitude));
                 distLine = `<span class="fs-9 text-muted d-block"><i class="fa-solid fa-location-dot text-danger me-1"></i>${dist.toFixed(1)} km away</span>`;
             }
+            const isUniversalDonor = donor.blood_group === 'O-';
+            const universalBadge = isUniversalDonor
+                ? `<span class="badge bg-info text-dark ms-1">Universal Donor</span>`
+                : '';
+            const compatBadge = (document.getElementById('req-blood-group')?.value === 'AB+')
+                ? `<span class="badge bg-primary-light text-primary fs-9 d-inline-block mt-1">Compatible (Universal Receiver AB+)</span>`
+                : '';
             container.innerHTML += `
                 <div class="glass-card p-3 border border-success-light shadow-sm">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
                             <h6 class="fw-bold mb-0 text-dark">${donor.name}</h6>
-                            <span class="badge bg-danger mt-1">${donor.blood_group}</span>
+                            <span class="badge bg-danger mt-1">${donor.blood_group}</span>${universalBadge}
+                            ${compatBadge}
                             ${distLine}
                         </div>
                         <div class="text-end">
@@ -825,7 +849,17 @@ async function selectPatientRequestForMatching(reqId, bloodGroup, lat, lon) {
     
     // Update target indicator labels
     const targetBadge = document.getElementById('req-match-target-group');
-    if (targetBadge) targetBadge.textContent = `Type ${bloodGroup} Needed`;
+    const isUniversalReceiver = bloodGroup === 'AB+';
+    if (targetBadge) {
+        targetBadge.textContent = isUniversalReceiver
+            ? `Type AB+ (Universal Receiver — All Blood Groups)`
+            : `Type ${bloodGroup} Needed`;
+    }
+    const matchNote = document.getElementById('universal-receiver-match-note');
+    if (matchNote) {
+        if (isUniversalReceiver) matchNote.classList.remove('d-none');
+        else matchNote.classList.add('d-none');
+    }
     
     showToast("Evaluating Matching Donors", `Running Scikit-Learn matching engines for request REQ-${reqId}...`, "info");
     
@@ -865,11 +899,14 @@ async function selectPatientRequestForMatching(reqId, bloodGroup, lat, lon) {
                 ? `<span class="fs-8 text-success fw-semibold"><i class="fa-solid fa-phone me-1"></i><a href="tel:${match.phone}" class="text-success text-decoration-none">${match.phone}</a></span>`
                 : '';
             
+            const universalDonorTag = (match.blood_group === 'O-')
+                ? `<span class="badge bg-info text-dark ms-1">Universal Donor</span>`
+                : '';
             container.innerHTML += `
                 <div class="glass-card p-3 border border-light shadow-sm" style="transition: none; transform: none;">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
-                            <h6 class="fw-bold mb-0 text-dark">${match.name} <span class="badge bg-danger ms-2">${match.blood_group}</span></h6>
+                            <h6 class="fw-bold mb-0 text-dark">${match.name} <span class="badge bg-danger ms-2">${match.blood_group}</span>${universalDonorTag}</h6>
                             <span class="fs-8 text-secondary"><i class="fa-solid fa-map-marker-alt me-1"></i>${match.distance_km} km away</span>
                             ${phoneDisplay}
                         </div>
@@ -1121,6 +1158,26 @@ async function loadDonorAlerts() {
     const user = getLoggedUser();
     if (!user) return;
     const profile = user.profile || user;
+    const donorBg = profile.blood_group || user.blood_group || '-';
+
+    // Update Donor Blood Group & Universal Donor Banner
+    const bgBadge = document.getElementById('donor-blood-group-badge');
+    if (bgBadge) {
+        bgBadge.textContent = donorBg === 'O-'
+            ? `Blood Group: O- (Universal Donor)`
+            : `Blood Group: ${donorBg}`;
+    }
+    const univBanner = document.getElementById('universal-donor-banner');
+    const univPill = document.getElementById('universal-donor-status-pill');
+    if (univBanner && univPill) {
+        if (donorBg === 'O-') {
+            univBanner.className = 'alert alert-success d-flex align-items-center justify-content-between flex-wrap gap-2 py-2 px-3 mb-4 border-0 rounded-md shadow-sm animate-fade-in';
+            univBanner.querySelector('div').innerHTML = `<i class="fa-solid fa-star text-warning me-2"></i><strong>You are a Universal Donor (O-)!</strong> Your blood can safely save patients of <strong>any blood group</strong>.`;
+            univPill.textContent = 'You: Universal Donor (O-)';
+        } else {
+            univPill.textContent = `Universal Donor: O- • Your Type: ${donorBg}`;
+        }
+    }
     
     // Set health metrics values
     const scoreVal = document.getElementById('donor-ai-score-value');
@@ -1188,12 +1245,15 @@ async function loadDonorAlerts() {
             const proximityLabel = dist <= 25.0
                 ? `<span class="badge bg-danger-light text-danger ms-2">Nearby (${dist.toFixed(1)} km)</span>`
                 : `<span class="badge bg-secondary text-white ms-2">${dist.toFixed(1)} km away</span>`;
+            const universalRecvLabel = req.blood_group === 'AB+'
+                ? `<span class="badge bg-primary text-white ms-2">Universal Receiver (Accepts Any Blood)</span>`
+                : '';
             
             container.innerHTML += `
                 <div class="glass-card p-4 border border-light shadow-sm" style="transition: none; transform: none;">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
-                            <span class="${priorityBadgeClass} mb-2">${req.priority} Emergency</span>${proximityLabel}
+                            <span class="${priorityBadgeClass} mb-2">${req.priority} Emergency</span>${proximityLabel}${universalRecvLabel}
                             <h5 class="fw-bold mb-1 text-dark">${req.hospital_name}</h5>
                             <span class="fs-8 text-secondary"><i class="fa-solid fa-map-marker-alt text-danger me-1"></i>Geodetic Proximity: ${dist.toFixed(1)} km${req.patient_name ? ` • Patient: ${req.patient_name}` : ''}</span>
                         </div>
