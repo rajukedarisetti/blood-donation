@@ -149,6 +149,24 @@ class PgConnection:
 
 _SCHEMA_VERIFIED = False
 
+def _ensure_admin_account(conn):
+    """Ensure the default admin account (lifelink@gmail.com) exists with the configured credentials."""
+    cursor = conn.cursor()
+    admin_pwd = generate_password_hash("001122")
+    cursor.execute("SELECT id, role FROM users WHERE email = ?", ('lifelink@gmail.com',))
+    existing = cursor.fetchone()
+    if not existing:
+        cursor.execute(
+            "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
+            ('lifelink@gmail.com', admin_pwd, 'admin')
+        )
+    else:
+        cursor.execute(
+            "UPDATE users SET password_hash = ?, role = 'admin' WHERE email = ?",
+            (admin_pwd, 'lifelink@gmail.com')
+        )
+    conn.commit()
+
 def _ensure_sqlite_migrations(conn):
     cursor = conn.cursor()
     cursor.execute("PRAGMA table_info(donation_history)")
@@ -156,6 +174,7 @@ def _ensure_sqlite_migrations(conn):
     if 'hospital_name' not in dh_cols:
         cursor.execute("ALTER TABLE donation_history ADD COLUMN hospital_name VARCHAR(255)")
         conn.commit()
+    _ensure_admin_account(conn)
 
 def get_db_connection():
     """Return a unified DB connection (PostgreSQL or SQLite)."""
@@ -163,16 +182,18 @@ def get_db_connection():
     if IS_POSTGRES:
         import psycopg2
         conn = psycopg2.connect(DATABASE_URL)
+        pg_conn = PgConnection(conn)
         if not _SCHEMA_VERIFIED:
             try:
                 cur = conn.cursor()
                 cur.execute("ALTER TABLE donation_history ADD COLUMN IF NOT EXISTS hospital_name VARCHAR(255)")
                 conn.commit()
                 cur.close()
+                _ensure_admin_account(pg_conn)
                 _SCHEMA_VERIFIED = True
             except Exception:
                 conn.rollback()
-        return PgConnection(conn)
+        return pg_conn
     else:
         if not os.path.exists(DB_PATH):
             init_db()
@@ -348,17 +369,7 @@ def _init_postgres():
 
 def seed_data(conn):
     """Seed only the default admin account. Donor and patient portals start clean without demo data."""
-    cursor = conn.cursor()
-    admin_pwd = generate_password_hash("admin123")
-
-    cursor.execute("SELECT id FROM users WHERE email = ?", ('admin@lifelink.com',))
-    if not cursor.fetchone():
-        cursor.execute(
-            "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
-            ('admin@lifelink.com', admin_pwd, 'admin')
-        )
-
-    conn.commit()
+    _ensure_admin_account(conn)
     print("Database initialization completed (clean donor & patient portals)!")
 
 
